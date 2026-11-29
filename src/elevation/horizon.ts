@@ -14,7 +14,10 @@ export type ElevationSampler = (lat: number, lon: number) => number;
  * survive — the 40 m+ terrain step would jump whole city lots.
  */
 export interface ObstacleField {
-  /** Blocker height above ground at a point, metres (0 = none). */
+  /**
+   * Blocker height above ground at a point, metres (0 = none). NaN = not known
+   * yet (streamed lidar still arriving): neither a blocker nor open ground.
+   */
   sample: ElevationSampler;
   /** Ignore obstacles beyond this ray distance (angularly negligible). */
   maxDistM: number;
@@ -113,9 +116,9 @@ export function marchHorizon(
       const oh = obs.sample(latR / DEG, lonR / DEG);
       if (oh > 0) {
         if (escapedOrigin) h += oh;
-      } else {
+      } else if (oh <= 0) {
         escapedOrigin = true;
-      }
+      } // NaN: unknown, so it neither counts nor ends the thing under the pin
     }
     const tan = (h - h0 - (d * d) / (2 * EFFECTIVE_RADIUS_M)) / d;
     if (tan > maxTan) {
