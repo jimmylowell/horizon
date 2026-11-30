@@ -9,6 +9,14 @@
  * the flight's own ground-class points (class 2), not a separate model: the
  * nearest 4.4 m cell with ground in it, or failing that the lowest of the
  * 17.6 m cells round it.
+ *
+ * A cell is read only once every point it and its ground can draw on has
+ * arrived: it and the ground cells used lie wholly inside the completed ring
+ * (`reachM`). Until then it reads NaN, unknown: the march neither counts it
+ * nor takes it for open ground, so its bearing shows the terrain alone and no
+ * height is drawn that a later ring would take back. Heights under
+ * `FLOOR_M` read 0: the ground here is the lowest point near the cell, so
+ * open ground reads a few tenths above it.
  */
 
 import type { LatLon } from "../geo";
@@ -26,6 +34,8 @@ const NG2 = Math.ceil(N / G2);
 /** The finest node depth fetched: its point spacing at or under this, metres. */
 const TARGET_SPACING_M = 1.4;
 const DROP = new Set([7, 13, 14, 18]);
+/** Under this, metres above the ground, a cell is open ground (kindAt's 1 m too). */
+const FLOOR_M = 1;
 const KIND_BUILDING = 1;
 const KIND_TREE = 2;
 const KIND_OTHER = 3;
@@ -63,6 +73,8 @@ export class StreamGrid {
   private x0: number;
   private y0: number;
   stopped = false;
+  /** Metres from the pin with every node in: the completed ring, 0 before the first. */
+  reachM = 0;
 
   constructor(readonly pin: LatLon, readonly eptUrl: string) {
     this.cosLat = Math.cos(pin.lat * DEG);
@@ -79,9 +91,20 @@ export class StreamGrid {
     return c < 0 || r < 0 || c >= N || r >= N ? -1 : r * N + c;
   }
 
-  private groundAt(i: number): number {
+  /** A block of `size` surface cells from (r, c) lies wholly inside the completed ring. */
+  private complete(r: number, c: number, size: number): boolean {
+    const e0 = c * STREAM_CELL_M - HALF_M, e1 = e0 + size * STREAM_CELL_M;
+    const n0 = HALF_M - r * STREAM_CELL_M, n1 = n0 - size * STREAM_CELL_M;
+    const e = Math.max(Math.abs(e0), Math.abs(e1)), n = Math.max(Math.abs(n0), Math.abs(n1));
+    return Math.hypot(e, n) <= this.reachM;
+  }
+
+  /** The ground under a cell; null while it could still change, NaN where the rule finds none. */
+  private groundAt(i: number): number | null {
     const r = Math.floor(i / N), c = i % N;
-    const f = this.g1[Math.floor(r / G1) * NG1 + Math.floor(c / G1)];
+    const r1 = Math.floor(r / G1), c1 = Math.floor(c / G1);
+    if (!this.complete(r1 * G1, c1 * G1, G1)) return null;
+    const f = this.g1[r1 * NG1 + c1];
     if (f < Infinity) return f;
     const r2 = Math.floor(r / G2), c2 = Math.floor(c / G2);
     for (let k = 0; k <= 3; k++) {
@@ -91,6 +114,8 @@ export class StreamGrid {
           if (Math.max(Math.abs(dr), Math.abs(dc)) !== k) continue;
           const rr = r2 + dr, cc = c2 + dc;
           if (rr < 0 || cc < 0 || rr >= NG2 || cc >= NG2) continue;
+          // A ground cell still filling could later give a lower or nearer ground.
+          if (!this.complete(rr * G2, cc * G2, G2)) return null;
           const g = this.g2[rr * NG2 + cc];
           if (g < best) best = g;
         }
@@ -99,15 +124,22 @@ export class StreamGrid {
     return NaN;
   }
 
-  /** Height above the ground at a point, metres; 0 where nothing has arrived. */
+  /**
+   * Height above the ground at a point, metres; 0 where the flight recorded
+   * nothing or open ground; NaN while the cell or its ground could still change.
+   */
   sample = (lat: number, lon: number): number => {
     const i = this.cellOf(lat, lon);
-    if (i < 0) return 0;
+    if (i < 0) return NaN;
+    const r = Math.floor(i / N), c = i % N;
+    if (!this.complete(r, c, 1)) return NaN;
     const s = this.surface[i];
     if (s === -Infinity) return 0;
     const g = this.groundAt(i);
+    if (g === null) return NaN;
     // No 63.5 m cap as in the baked PNGs: downtown towers are taller.
-    return Number.isFinite(g) ? Math.max(0, s - g) : 0;
+    const h = Number.isFinite(g) ? s - g : 0;
+    return h >= FLOOR_M ? h : 0;
   };
 
   kindAt(lat: number, lon: number): BlockerKind | null {
@@ -189,6 +221,7 @@ export class StreamGrid {
         ringDone++;
         moved = true;
       }
+      if (moved) this.reachM = STREAM_RINGS_M[ringDone];
       return moved;
     };
     if (advance()) onProgress(prog(false));
