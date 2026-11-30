@@ -194,4 +194,19 @@ describe("marchHorizon with obstacles", () => {
     expect(r.maxAngleDeg).toBeLessThan(4);
     expect(r.horizonDistM).toBeGreaterThan(55);
   });
+
+  it("a stretch not known yet neither blocks nor ends the footprint underfoot", () => {
+    // Streamed lidar still arriving: the roof underfoot 0–8 m, unknown 8–20 m,
+    // the same roof 20–30 m once known, then open ground, and a 5 m wall at 100 m.
+    const roofNear = (d: number) => (d < 8 ? 10 : d < 20 ? NaN : d < 30 ? 10 : d > 100 && d < 104 ? 5 : 0);
+    const r = marchHorizon(flat, origin.lat, origin.lon, 0, {
+      eyeHeightM: 2,
+      maxDistM: 10_000,
+      startStepM: 60,
+      obstacles: { sample: (lat: number, lon: number) => roofNear(distanceM(origin, { lat, lon })), maxDistM: 2000, stepM: 1 },
+    });
+    // The wall (~1.7°), not the roof underfoot read as a blocker at 20–30 m (~17°).
+    expect(r.maxAngleDeg).toBeGreaterThan(1);
+    expect(r.maxAngleDeg).toBeLessThan(3);
+  });
 });
